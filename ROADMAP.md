@@ -58,6 +58,20 @@ keep dependencies pinned and updated, sign the release builds, and keep tests in
 
 Rough effort: steps 1 and 2 are weeks, step 3 is months for one developer.
 
+### Progress (branch `rust-core`)
+
+- [x] Benchmark script (step 1): Rust is ~10x faster on PDF merge/delete, ~5.6x on split,
+      ~1.8x on enhance, ~1.2x on batch convert (2-core VM). Details in
+      [rust/mfl-core/README.md](rust/mfl-core/README.md).
+- [x] `mfl` binary (step 2): PDF info/merge/split/delete/metadata, image convert/enhance,
+      Office metadata. Enhance output is pixel-identical to Pillow.
+- [x] The app uses it for PDF merge/split/delete, with automatic fallback to Python.
+- [x] CI: fmt, clippy, unit tests and a cross-check against the Python app on Linux, Windows, macOS.
+- [ ] Use it for metadata and image tools in the app.
+- [ ] Encrypted PDFs written by MuPDF-based tools (inline encryption dictionary): fix upstream in lopdf.
+- [ ] Keep bookmarks when merging.
+- [ ] Compress PDF (needs PDFium or MuPDF bindings).
+
 ---
 
 ## 2. Feature roadmap

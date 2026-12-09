@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
 )
 
 from .base_feature import BaseFeature, AppCard, wrap_with_back_button
+from . import rust_core
 from .utils import parse_page_range, parse_page_range_groups, open_pdf_reader, same_file
 
 _ACCENT   = "#00f6ff"
@@ -110,7 +111,7 @@ class _MergePanel(BaseFeature):
         if not out:
             return
 
-        def do_work():
+        def _python_merge():
             writer = PdfWriter()
             try:
                 for filepath, raw_pages in entries:
@@ -125,6 +126,14 @@ class _MergePanel(BaseFeature):
                     writer.write(f)
             finally:
                 writer.close()
+
+        def do_work():
+            for filepath, _ in entries:
+                if not os.path.exists(filepath):
+                    raise FileNotFoundError(f"File not found: {os.path.basename(filepath)}")
+            args = ["pdf", "merge", "-o", out, *[f for f, _ in entries]]
+            args += [f"--pages={raw}" for _, raw in entries]
+            rust_core.run_or_fallback(args, _python_merge)
 
         self.run_with_dialog(do_work, "Merge completed successfully!")
 
@@ -307,13 +316,15 @@ class _SplitPanel(BaseFeature):
             if not out_dir:
                 return
             base = os.path.splitext(os.path.basename(src))[0]
-            def _run():
+            def _python_split():
                 reader = open_pdf_reader(src)
                 for i, page in enumerate(reader.pages, 1):
                     w = PdfWriter()
                     w.add_page(page)
                     with open(os.path.join(out_dir, f"{base}_page_{i}.pdf"), "wb") as f:
                         w.write(f)
+            def _run():
+                rust_core.run_or_fallback(["pdf", "split", src, "-d", out_dir], _python_split)
             self.run_with_dialog(_run, f"Split into {self._total_pages} files in:\n{out_dir}")
         else:
             raw = self._range_input.text().strip()
@@ -329,7 +340,7 @@ class _SplitPanel(BaseFeature):
             if not out_dir:
                 return
             base = os.path.splitext(os.path.basename(src))[0]
-            def _run():
+            def _python_split_ranges():
                 reader = open_pdf_reader(src)
                 for pages in groups:
                     w = PdfWriter()
@@ -339,6 +350,9 @@ class _SplitPanel(BaseFeature):
                     name = f"{base}_p{first}-{last}.pdf" if first != last else f"{base}_p{first}.pdf"
                     with open(os.path.join(out_dir, name), "wb") as f:
                         w.write(f)
+            def _run():
+                rust_core.run_or_fallback(
+                    ["pdf", "split", src, "-d", out_dir, f"--ranges={raw}"], _python_split_ranges)
             self.run_with_dialog(_run, f"Saved {len(groups)} PDF(s) to:\n{out_dir}")
 
 
@@ -407,7 +421,7 @@ class _DeletePanel(BaseFeature):
         if not out:
             return
 
-        def do_work():
+        def _python_delete():
             reader = open_pdf_reader(src)
             to_remove = {p - 1 for p in pages}
             to_keep = [i for i in range(len(reader.pages)) if i not in to_remove]
@@ -419,6 +433,10 @@ class _DeletePanel(BaseFeature):
             with open(out, "wb") as f:
                 writer.write(f)
             writer.close()
+
+        def do_work():
+            rust_core.run_or_fallback(
+                ["pdf", "delete", src, f"--pages={raw}", "-o", out], _python_delete)
 
         self.run_with_dialog(do_work, "Pages deleted successfully!")
 
