@@ -1,0 +1,32 @@
+[package]
+name = "mfl-core"
+version = "0.1.0"
+edition = "2024"
+autobins = false
+description = "Fast, memory-safe core of MyFileLab (PDF, image and metadata tools)"
+license = "AGPL-3.0-only"
+rust-version = "1.89"
+
+[dependencies]
+anyhow = "1.0.105"
+clap = { version = "4", features = ["derive"] }
+image = "0.25"
+lopdf = "0.48"
+quick-xml = "0.42"
+rayon = "1.12.0"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tempfile = "3.27.0"
+zip = "9"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[[bin]]
+name = "mfl"
+path = "src/main.rs"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

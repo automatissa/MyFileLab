@@ -1,0 +1,72 @@
+name: Rust core
+
+on:
+  push:
+    paths: ["rust/**", "features/**", ".github/workflows/rust.yml"]
+  pull_request:
+    paths: ["rust/**", "features/**", ".github/workflows/rust.yml"]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: rust/mfl-core
+
+jobs:
+  rust:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust/mfl-core
+
+      - name: Format
+        run: cargo fmt --check
+
+      - name: Lint
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Unit tests
+        run: cargo test
+
+      - name: Build release binary
+        run: cargo build --release
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install system deps (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgl1 libglib2.0-0 libegl1 libxkbcommon-x11-0 libdbus-1-3
+
+      - name: Cross-check against the Python app
+        working-directory: .
+        run: |
+          pip install -r requirements.txt numpy pytest
+          python rust/mfl-core/tests/crosscheck.py
+          python -m pytest tests -v
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mfl-${{ runner.os }}
+          path: |
+            rust/mfl-core/target/release/mfl
+            rust/mfl-core/target/release/mfl.exe
+          if-no-files-found: ignore

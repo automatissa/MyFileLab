@@ -1,10 +1,16 @@
 # -*- mode: python ; coding: utf-8 -*-
+import os
+
+# Bundle the Rust core if it has been built (cd rust/mfl-core && cargo build --release).
+# Without it the app still works, using the Python code paths.
+_mfl = os.path.join('rust', 'mfl-core', 'target', 'release', 'mfl.exe' if os.name == 'nt' else 'mfl')
+_binaries = [(_mfl, '.')] if os.path.exists(_mfl) else []
 
 
 a = Analysis(
     ['main.py'],
     pathex=[],
-    binaries=[],
+    binaries=_binaries,
     datas=[
         ('LICENSE', '.'),
         ('TERMS_OF_USE.md', '.'),
@@ -23,6 +29,7 @@ a = Analysis(
         'features.metadata_feature',
         'features.legal_feature',
         'features.utils',
+        'features.rust_core',
     ],
     hookspath=[],
     hooksconfig={},
