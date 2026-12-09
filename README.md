@@ -153,6 +153,12 @@ python main.py
 
 ---
 
+## Roadmap
+
+See [ROADMAP.md](ROADMAP.md) for planned features and the plan for a Rust core.
+
+---
+
 ## License
 
 AGPL-3.0 — free to use, modify, and distribute. Any use, including over a network, requires sharing modifications. See [LICENSE](LICENSE).

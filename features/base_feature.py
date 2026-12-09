@@ -22,7 +22,7 @@ class ConversionWorker(QThread):
             self._fn()
             self.finished.emit()
         except Exception as e:
-            self.error.emit(str(e))
+            self.error.emit(str(e) or type(e).__name__)
 
 
 # ── Processing dialog ─────────────────────────────────────────────────────────
@@ -80,6 +80,10 @@ class ProcessingDialog(QDialog):
     def closeEvent(self, event):
         event.ignore()
 
+    def reject(self):
+        # Esc would otherwise close the dialog while the worker is still running.
+        pass
+
 
 # ── Base feature ──────────────────────────────────────────────────────────────
 
@@ -132,7 +136,10 @@ class BaseFeature(QWidget):
         btn.clicked.connect(on_click)
         return btn
 
-    def run_with_dialog(self, fn, success_msg: str):
+    def run_with_dialog(self, fn, success_msg: str) -> bool:
+        """Run `fn` in a thread behind a modal spinner. Returns True on success.
+        `success_msg` may be a string or a zero-arg callable returning one."""
+        result = [False]
         self._worker = ConversionWorker(fn)
         dialog = ProcessingDialog(self)
         _fired = [False]
@@ -142,7 +149,13 @@ class BaseFeature(QWidget):
                 return
             _fired[0] = True
             dialog.accept()
+            result[0] = success
             if success:
+                if callable(msg):
+                    try:
+                        msg = msg()
+                    except Exception as e:
+                        msg = f"Done. ({e})"
                 QMessageBox.information(self, "Success", msg)
             else:
                 QMessageBox.critical(self, "Error", msg)
@@ -151,6 +164,8 @@ class BaseFeature(QWidget):
         self._worker.error.connect(lambda msg: _done(False, msg))
         self._worker.start()
         dialog.exec()
+        self._worker.wait()
+        return result[0]
 
 
 # ── Shared card component ─────────────────────────────────────────────────────

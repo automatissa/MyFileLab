@@ -1,25 +1,33 @@
 # MyFileLab — dependencies
 # Install: pip install -r requirements.txt
+#
+# Lower bounds = oldest version with the APIs/security fixes we rely on.
+# Upper bounds = next major version, so a breaking release can't silently
+# break a build (an unpinned pypdf update broke the Metadata Editor before).
+# Last tested together (Dec 2026): PySide6 6.12.1, PyMuPDF 2.2, pypdf 6.17.0,
+# pdf2docx 0.5.13, pdfplumber 0.11.10, openpyxl 3.1.5, Markdown 3.11,
+# cryptography 50.0.1, Pillow 13.0.0, yt-dlp 2026.12.06, imageio-ffmpeg 0.6.0,
+# curl_cffi 0.17.1, lxml 6.1.3
 
 # UI
-PySide6
+PySide6>=6.6,<7
 
 # PDF tools
-PyMuPDF          # Compress, MD→PDF rendering
-pypdf            # Merge, Split, Delete pages
-pdf2docx         # PDF → Word
-pdfplumber       # PDF → Excel (table extraction)
-openpyxl         # PDF → Excel (write .xlsx)
-markdown         # MD → PDF parsing
-cryptography     # Encrypted PDF support (used by pypdf)
+PyMuPDF>=1.24.3      # Compress, MD→PDF rendering (`import pymupdf`)
+pypdf>=6.0,<7        # Merge, Split, Delete pages, metadata
+pdf2docx>=0.5.8      # PDF → Word
+pdfplumber>=0.11     # PDF → Excel (table extraction)
+openpyxl>=3.1,<4     # PDF → Excel (write .xlsx)
+markdown>=3.5,<4     # MD → PDF parsing
+cryptography>=44     # Encrypted PDF support (used by pypdf)
 
 # Image tools
-Pillow           # Enhance, Batch Export
+Pillow>=10.3         # Enhance, Batch Export (10.3 fixes CVE-2024-28219)
 
-# Video & Audio downloader
-yt-dlp           # Download from 1000+ platforms
-imageio-ffmpeg   # Bundled ffmpeg — no system install needed
-curl-cffi        # TLS impersonation for yt-dlp (Vimeo, etc.)
+# Video & Audio downloader (keep yt-dlp recent: sites change often)
+yt-dlp>=2025.1.1
+imageio-ffmpeg>=0.5  # Bundled ffmpeg — no system install needed
+curl-cffi>=0.7       # TLS impersonation for yt-dlp (Vimeo, etc.)
 
 # Metadata Editor
-lxml             # Office Open XML manipulation for docx/xlsx/pptx metadata
+lxml>=5.0            # Office Open XML manipulation for docx/xlsx/pptx metadata

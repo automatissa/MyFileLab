@@ -1,4 +1,6 @@
+import os
 from collections import defaultdict
+from urllib.parse import urlparse
 
 import imageio_ffmpeg
 import yt_dlp
@@ -109,8 +111,64 @@ def _height_label(h: int) -> str:
 _VIMEO_HEADERS = {"Referer": "https://vimeo.com/"}
 
 
+def _is_web_url(url: str) -> bool:
+    """Only accept http(s) links, so file:// or other schemes never reach yt-dlp."""
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return False
+    return parsed.scheme in ("http", "https") and bool(parsed.netloc)
+
+
+def _is_vimeo(url: str) -> bool:
+    host = (urlparse(url).hostname or "").lower()
+    return host == "vimeo.com" or host.endswith(".vimeo.com")
+
+
+def _out_template(path: str) -> str:
+    """yt-dlp picks the real extension; we convert to the requested one afterwards."""
+    stem = os.path.splitext(path)[0]
+    return stem.replace("%", "%%") + ".%(ext)s"
+
+
+def _final_path(info: dict) -> str:
+    """Path of the file yt-dlp actually wrote (after merging)."""
+    for d in info.get("requested_downloads") or []:
+        if d.get("filepath"):
+            return d["filepath"]
+    return info.get("filepath") or info.get("_filename") or ""
+
+
+def _ensure_mp4(src: str, dest: str, ffmpeg: str) -> None:
+    """Make `dest` a real MP4. Copies streams when MP4 can hold them (fast),
+    otherwise re-encodes to H.264/AAC (e.g. VP8/Opus WebM sources)."""
+    import subprocess
+    if not src or not os.path.exists(src):
+        raise FileNotFoundError("Downloaded file not found.")
+    if os.path.abspath(src) == os.path.abspath(dest):
+        return
+    flags = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
+    tmp = dest + ".part.mp4"
+    attempts = [
+        ["-c", "copy"],
+        ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-c:a", "aac", "-b:a", "192k"],
+    ]
+    try:
+        for codec_args in attempts:
+            cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", src,
+                   *codec_args, "-movflags", "+faststart", tmp]
+            if subprocess.run(cmd, capture_output=True, **flags).returncode == 0:
+                os.replace(tmp, dest)
+                os.remove(src)
+                return
+        raise RuntimeError("Could not convert the video to MP4.")
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
 def _build_opts(extra: dict = None) -> dict:
-    opts = {"quiet": True, "no_warnings": True}
+    opts = {"quiet": True, "no_warnings": True, "noprogress": True}
     if extra:
         opts.update(extra)
     return opts
@@ -127,14 +185,14 @@ class _VideoFetchWorker(QThread):
     def run(self):
         try:
             opts = _build_opts({"skip_download": True})
-            if "vimeo.com" in self._url:
+            if _is_vimeo(self._url):
                 opts["http_headers"] = _VIMEO_HEADERS
 
             try:
                 with yt_dlp.YoutubeDL(opts) as ydl:
                     info = ydl.extract_info(self._url, download=False)
             except Exception:
-                if "vimeo.com" not in self._url:
+                if not _is_vimeo(self._url):
                     raise
                 opts["http_headers"] = {"Referer": "https://player.vimeo.com/"}
                 opts["extractor_args"] = {"vimeo": {"player_args": []}}
@@ -220,13 +278,17 @@ class _VideoDownloadWorker(QThread):
                 elif d["status"] == "finished":
                     self.progress.emit(99)
 
+            stem = os.path.splitext(self._out_path)[0]
+            # Audio gets its own temp name so it never collides with a video
+            # download running at the same time under the same file name.
+            work_path = stem + ".mfl-audio" if self._audio_only else self._out_path
             common = {
-                "outtmpl": self._out_path,
+                "outtmpl": _out_template(work_path + ".x" if self._audio_only else work_path),
                 "ffmpeg_location": ffmpeg,
-                "overwrites": True, "quiet": True, "no_warnings": True,
+                "overwrites": True, "quiet": True, "no_warnings": True, "noprogress": True,
                 "progress_hooks": [_hook],
             }
-            if "vimeo.com" in self._url:
+            if _is_vimeo(self._url):
                 common["http_headers"] = _VIMEO_HEADERS
 
             if self._audio_only:
@@ -247,7 +309,11 @@ class _VideoDownloadWorker(QThread):
                 }
 
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                ydl.download([self._url])
+                info = ydl.extract_info(self._url, download=True)
+            if not self._audio_only:
+                _ensure_mp4(_final_path(info), stem + ".mp4", ffmpeg)
+            if self._audio_only:
+                os.replace(work_path + ".mp3", stem + ".mp3")
             self.finished.emit()
         except Exception as e:
             self.error.emit(str(e))
@@ -294,6 +360,8 @@ class VideoDownloaderFeature(BaseFeature):
         # pending save paths set before workers start
         self._mp4_path: str = ""
         self._mp3_path: str = ""
+        self._fetched_url: str = ""
+        self._pending: list = []
         self._setup_ui()
 
     def _setup_ui(self):
@@ -394,6 +462,9 @@ class VideoDownloaderFeature(BaseFeature):
         if not url:
             self._show_status("Paste a URL first.", error=False)
             return
+        if not _is_web_url(url):
+            self._show_status("Please paste a web link starting with http:// or https://", error=True)
+            return
         if not self._card_video.selected and not self._card_audio.selected:
             self._show_status("Select Video, Audio or both first.", error=False)
             return
@@ -404,6 +475,7 @@ class VideoDownloaderFeature(BaseFeature):
         self._quality_card.setVisible(False)
         self._btn_download.setEnabled(False)
 
+        self._fetched_url = url
         self._fetch_worker = _VideoFetchWorker(url)
         self._fetch_worker.finished.connect(self._on_formats_ready)
         self._fetch_worker.error.connect(self._on_fetch_error)
@@ -446,8 +518,14 @@ class VideoDownloaderFeature(BaseFeature):
     # ── Download ───────────────────────────────────────────────────────────────
 
     def _download(self):
-        url = self._url_input.text().strip()
+        if self._pending:
+            return  # a download is already running
+        url = self._fetched_url
         if not url:
+            return
+        if self._url_input.text().strip() != url:
+            self._show_status("The link changed. Click Fetch again first.", error=False)
+            self._btn_download.setEnabled(False)
             return
 
         want_video = self._card_video.selected
@@ -473,6 +551,7 @@ class VideoDownloaderFeature(BaseFeature):
         self._btn_download.setEnabled(False)
         self._hide_status()
         self._pending = []   # track which workers are still running
+        self._had_error = False
 
         if want_video:
             idx    = self._quality_combo.currentIndex()
@@ -507,12 +586,17 @@ class VideoDownloaderFeature(BaseFeature):
         bar.setValue(100)
         if not self._pending:
             self._btn_download.setEnabled(True)
-            self._show_status("✅  Download complete.", error=False)
+            if not getattr(self, "_had_error", False):
+                self._show_status("✅  Download complete.", error=False)
 
     def _on_worker_err(self, kind: str, msg: str):
         if kind in self._pending:
             self._pending.remove(kind)
-        self._btn_download.setEnabled(True)
+        # Only re-enable once every worker has stopped, otherwise a second click
+        # would replace a QThread that is still running and crash the app.
+        if not self._pending:
+            self._btn_download.setEnabled(True)
+        self._had_error = True
         bar = self._mp4_bar if kind == "video" else self._mp3_bar
         bar.setValue(0)
         lower = msg.lower()
