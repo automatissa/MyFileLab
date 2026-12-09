@@ -1,3 +1,4 @@
+import html
 import os
 import shutil
 import tempfile
@@ -89,28 +90,41 @@ def _read_pdf_metadata(path: str) -> dict:
 
 
 def _write_pdf_metadata(path: str, metadata: dict) -> None:
+    """Write metadata. A value of "" removes the key; keys not in `metadata` are kept."""
     reader = PdfReader(path)
-    writer = PdfWriter()
-    for page in reader.pages:
-        writer.add_page(page)
-    writer.clone_reader_document_root(reader)
+    if reader.is_encrypted:
+        # Rewriting would silently drop the encryption, so refuse instead.
+        raise ValueError("Encrypted PDFs are not supported by the Metadata Editor yet.")
+    # clone_from copies the whole document once (pages, outlines, forms, XMP...).
+    writer = PdfWriter(clone_from=reader)
 
-    pdf_meta = dict(reader.metadata or {})
+    pdf_meta = {k: v for k, v in (reader.metadata or {}).items()}
     for field_key, pdf_key in _PDF_KEY_MAP.items():
-        val = metadata.get(field_key)
-        if val is not None:
+        if field_key not in metadata:
+            continue
+        val = metadata[field_key]
+        if val == "":
+            pdf_meta.pop(pdf_key, None)
+        elif val is not None:
             pdf_meta[pdf_key] = val
 
+    writer.metadata = None
     writer.add_metadata(pdf_meta)
+    _atomic_write(path, writer.write)
+    writer.close()
 
-    tmp_fd, tmp_path = tempfile.mkstemp(suffix=".pdf")
-    os.close(tmp_fd)
+
+def _atomic_write(path: str, write_fn) -> None:
+    """Write to a temp file next to `path`, then swap it in. The original is
+    never left half-written, and the temp file is on the same drive."""
+    folder = os.path.dirname(os.path.abspath(path))
+    tmp_fd, tmp_path = tempfile.mkstemp(dir=folder, prefix=".mfl_", suffix=".tmp")
     try:
-        with open(tmp_path, "wb") as f:
-            writer.write(f)
-        shutil.move(tmp_path, path)
+        with os.fdopen(tmp_fd, "wb") as f:
+            write_fn(f)
+        shutil.copymode(path, tmp_path)
+        os.replace(tmp_path, path)
     finally:
-        writer.close()
         if os.path.exists(tmp_path):
             os.remove(tmp_path)
 
@@ -154,13 +168,18 @@ _APP_MAP = [
 
 _APP_MAP_DICT = {key: tag for key, tag in _APP_MAP}
 
+# Office files are untrusted input: never resolve entities, load DTDs or hit the network.
+def _safe_xml():
+    return etree.XMLParser(resolve_entities=False, load_dtd=False, no_network=True,
+                           huge_tree=False)
+
 
 def _read_ooxml_metadata(path: str) -> dict:
     result = {}
     with zipfile.ZipFile(path, "r") as z:
         if "docProps/core.xml" in z.namelist():
             with z.open("docProps/core.xml") as f:
-                tree = etree.parse(f)
+                tree = etree.parse(f, _safe_xml())
                 root = tree.getroot()
                 for field_key, local_name, ns_uri in _CORE_MAP:
                     el = root.find(f"{{{ns_uri}}}{local_name.split(':', 1)[-1]}" if ":" in local_name else local_name)
@@ -168,7 +187,7 @@ def _read_ooxml_metadata(path: str) -> dict:
 
         if "docProps/app.xml" in z.namelist():
             with z.open("docProps/app.xml") as f:
-                tree = etree.parse(f)
+                tree = etree.parse(f, _safe_xml())
                 root = tree.getroot()
                 for field_key, tag in _APP_MAP:
                     el = root.find(f"{{{_NS_APP}}}{tag}")
@@ -183,23 +202,20 @@ def _write_ooxml_metadata(path: str, metadata: dict) -> None:
     changes_core = {k: v for k, v in metadata.items() if k in core_fields}
     changes_app  = {k: v for k, v in metadata.items() if k in app_fields}
 
-    tmp_fd, tmp_path = tempfile.mkstemp()
-    os.close(tmp_fd)
-
-    try:
+    def _write(fh):
         with zipfile.ZipFile(path, "r") as zin:
-            with zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_DEFLATED) as zout:
+            with zipfile.ZipFile(fh, "w", zipfile.ZIP_DEFLATED) as zout:
                 for item in zin.infolist():
                     data = zin.read(item.filename)
 
                     if item.filename == "docProps/core.xml" and changes_core:
-                        tree = etree.fromstring(data)
+                        tree = etree.fromstring(data, _safe_xml())
                         root = tree
                         for field_key, new_val in changes_core.items():
                             local_name, ns_uri = _CORE_MAP_DICT[field_key]
                             tag_name = local_name.split(":", 1)[-1]
                             el = root.find(f"{{{ns_uri}}}{tag_name}")
-                            if new_val is not None:
+                            if new_val:
                                 if el is None:
                                     el = etree.SubElement(root, f"{{{ns_uri}}}{tag_name}")
                                 el.text = str(new_val)
@@ -209,12 +225,12 @@ def _write_ooxml_metadata(path: str, metadata: dict) -> None:
                         data = etree.tostring(tree, xml_declaration=True, encoding="UTF-8", standalone=True)
 
                     elif item.filename == "docProps/app.xml" and changes_app:
-                        tree = etree.fromstring(data)
+                        tree = etree.fromstring(data, _safe_xml())
                         root = tree
                         for field_key, new_val in changes_app.items():
                             tag = _APP_MAP_DICT[field_key]
                             el = root.find(f"{{{_NS_APP}}}{tag}")
-                            if new_val is not None:
+                            if new_val:
                                 if el is None:
                                     el = etree.SubElement(root, f"{{{_NS_APP}}}{tag}")
                                 el.text = str(new_val)
@@ -225,10 +241,7 @@ def _write_ooxml_metadata(path: str, metadata: dict) -> None:
 
                     zout.writestr(item, data)
 
-        shutil.move(tmp_path, path)
-    finally:
-        if os.path.exists(tmp_path):
-            os.remove(tmp_path)
+    _atomic_write(path, _write)
 
 
 # ── Images (EXIF read-only) ────────────────────────────────────────────────────
@@ -249,18 +262,26 @@ _EXIF_TAG_MAP = {
 
 
 def _read_image_metadata(path: str) -> dict:
-    img = Image.open(path)
     result = {}
-    try:
-        exif = img.getexif()
-        if exif:
-            for tag_id, field_key in _EXIF_TAG_MAP.items():
-                val = exif.get(tag_id)
-                if val is not None:
+    with Image.open(path) as img:
+        try:
+            exif = img.getexif()
+            if exif:
+                for tag_id, field_key in _EXIF_TAG_MAP.items():
+                    val = exif.get(tag_id)
+                    if val is None:
+                        continue
+                    if isinstance(val, bytes) and tag_id >= 0x9C9B:
+                        # Windows XP* tags are UTF-16LE byte strings
+                        val = val.decode("utf-16-le", errors="ignore").rstrip("\x00")
                     result[field_key] = str(val).strip()
-    except Exception:
-        pass
-    img.close()
+            # Date Taken lives in the Exif sub-IFD, not the base IFD
+            if "image_dt" not in result and exif:
+                dt = exif.get_ifd(0x8769).get(0x9003)
+                if dt:
+                    result["image_dt"] = str(dt).strip()
+        except Exception:
+            pass
     return result
 
 
@@ -320,7 +341,9 @@ class _EditRow(QFrame):
         lbl.setStyleSheet("background:transparent; color:white; font-size:13px; font-weight:bold;")
         row.addWidget(lbl)
 
-        val_lbl = QLabel(original_value or '<span style="color:#666;">(not set)</span>')
+        # Metadata comes from the file itself: escape it so it's shown as text, not HTML.
+        val_lbl = QLabel(html.escape(original_value) if original_value
+                         else '<span style="color:#666;">(not set)</span>')
         val_lbl.setTextFormat(Qt.TextFormat.RichText)
         val_lbl.setStyleSheet("background:transparent; color:white; font-size:13px;")
         val_lbl.setWordWrap(True)
@@ -356,10 +379,10 @@ class _EditRow(QFrame):
         return self._chk.isChecked()
 
     def value(self) -> str | None:
+        """None = leave untouched, "" = remove the field, anything else = new value."""
         if not self._chk.isChecked():
             return None
-        text = self._input.text().strip()
-        return text if text else None
+        return self._input.text().strip()
 
     def reset(self):
         self._chk.setChecked(False)
@@ -556,12 +579,13 @@ class MetadataEditorFeature(BaseFeature):
             QMessageBox.information(self, "No Changes", "No fields are checked for modification.")
             return
 
+        path = self._current_path
+
         def do_work():
-            _write_metadata(self._current_path, metadata_to_write)
+            _write_metadata(path, metadata_to_write)
 
-        self.run_with_dialog(do_work, "Metadata updated successfully!")
-
-        self._load_file(self._current_path)
+        if self.run_with_dialog(do_work, "Metadata updated successfully!"):
+            self._load_file(path)
 
     def _clear_rows(self):
         def _clear_layout(layout):

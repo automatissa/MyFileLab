@@ -14,7 +14,9 @@ python main.py
 pyinstaller MyFileLab.spec
 ```
 
-Tests use `pytest`. Run with `python -m pytest tests\ -v`. No linter is configured.
+Tests use `pytest`. Run with `python -m pytest tests -v` (on headless Linux set `QT_QPA_PLATFORM=offscreen`). CI runs them on every push (`.github/workflows/tests.yml`) and release builds depend on them. No linter is configured. Planned work and the Rust assessment are in `ROADMAP.md`.
+
+Shared helpers to reuse: `open_pdf_reader` (handles owner-password PDFs, clear error for locked ones), `unique_path`, `same_file` in `features/utils.py`. `run_with_dialog` returns True on success and accepts a callable for a success message computed after the work.
 
 ## Architecture
 

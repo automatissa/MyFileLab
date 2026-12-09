@@ -1,7 +1,7 @@
 import os
 
-import fitz  # PyMuPDF
 import markdown
+import pymupdf as fitz
 from pdf2docx import Converter
 from PySide6.QtWidgets import (
     QVBoxLayout, QGridLayout, QLabel,
@@ -20,8 +20,16 @@ _COLOR_MD_IN = "#B5591A"
 
 def _do_word(src: str, dest: str):
     cv = Converter(src)
-    cv.convert(dest, start=0, multi_processing=False)
-    cv.close()
+    try:
+        cv.convert(dest, start=0, multi_processing=False)
+    finally:
+        cv.close()
+
+
+def _clean_cell(value):
+    """openpyxl refuses control characters that often appear in PDF text."""
+    from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
+    return ILLEGAL_CHARACTERS_RE.sub("", value) if isinstance(value, str) else value
 
 
 def _do_excel(src: str, dest: str):
@@ -42,27 +50,32 @@ def _do_excel(src: str, dest: str):
                 for table in tables:
                     for row in table:
                         for col, cell in enumerate(row, 1):
-                            ws.cell(row=row_num, column=col, value=cell or "")
+                            ws.cell(row=row_num, column=col, value=_clean_cell(cell or ""))
                         row_num += 1
                     row_num += 1
             else:
                 for r, line in enumerate((page.extract_text() or "").splitlines(), 1):
-                    ws.cell(row=r, column=1, value=line)
+                    ws.cell(row=r, column=1, value=_clean_cell(line))
 
     wb.save(dest)
 
 
 def _do_images_to_pdf(images: list, dest: str):
     doc = fitz.open()
-    for img_path in images:
-        img_doc = fitz.open(img_path)
-        pdf_bytes = img_doc.convert_to_pdf()
-        img_doc.close()
-        img_pdf = fitz.open("pdf", pdf_bytes)
-        doc.insert_pdf(img_pdf)
-        img_pdf.close()
-    doc.save(dest)
-    doc.close()
+    try:
+        for img_path in images:
+            try:
+                img_doc = fitz.open(img_path)
+                pdf_bytes = img_doc.convert_to_pdf()
+                img_doc.close()
+            except Exception as e:
+                raise ValueError(f"Could not read image '{os.path.basename(img_path)}': {e}") from e
+            img_pdf = fitz.open("pdf", pdf_bytes)
+            doc.insert_pdf(img_pdf)
+            img_pdf.close()
+        doc.save(dest)
+    finally:
+        doc.close()
 
 
 def _do_md_to_pdf(src: str, dest: str):

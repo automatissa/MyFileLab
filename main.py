@@ -27,9 +27,19 @@ TEXT_COLOR    = "#ffffff"
 
 # ── Feature registry (module_path, class_name, nav_name) ───────────────────────
 def _create_feature(module_path: str, cls_name: str):
-    mod = importlib.import_module(module_path)
-    cls = getattr(mod, cls_name)
-    return cls()
+    """Build a feature. If it fails (missing dependency, bug...), show the error
+    in its tab instead of crashing the whole app."""
+    try:
+        mod = importlib.import_module(module_path)
+        cls = getattr(mod, cls_name)
+        return cls()
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        lbl = QLabel(f"This tool could not be loaded:\n\n{type(e).__name__}: {e}")
+        lbl.setWordWrap(True)
+        lbl.setStyleSheet("color:#ff6b6b; padding:40px; font-size:14px;")
+        return lbl
 
 _FEATURE_SPECS = [
     ("features.pdf_tools_feature", "PdfToolsFeature", "PDF Tools"),

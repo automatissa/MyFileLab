@@ -1,7 +1,7 @@
 import os
 
-import fitz  # PyMuPDF
-from pypdf import PdfReader, PdfWriter
+import pymupdf as fitz
+from pypdf import PdfWriter
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QVBoxLayout, QHBoxLayout, QStackedWidget, QPushButton,
@@ -9,8 +9,8 @@ from PySide6.QtWidgets import (
     QWidget, QMessageBox, QComboBox, QSizePolicy
 )
 
-from .base_feature import BaseFeature, ConversionWorker, ProcessingDialog, AppCard, wrap_with_back_button
-from .utils import parse_page_range, parse_page_range_groups
+from .base_feature import BaseFeature, AppCard, wrap_with_back_button
+from .utils import parse_page_range, parse_page_range_groups, open_pdf_reader, same_file
 
 _ACCENT   = "#00f6ff"
 _BG_CARD  = "#2a2a2c"
@@ -116,7 +116,7 @@ class _MergePanel(BaseFeature):
                 for filepath, raw_pages in entries:
                     if not os.path.exists(filepath):
                         raise FileNotFoundError(f"File not found: {os.path.basename(filepath)}")
-                    reader = PdfReader(filepath)
+                    reader = open_pdf_reader(filepath)
                     for i in parse_page_range(raw_pages, len(reader.pages)):
                         writer.add_page(reader.pages[i])
                 if len(writer.pages) == 0:
@@ -287,9 +287,14 @@ class _SplitPanel(BaseFeature):
     def _browse(self):
         path = self.open_file_dialog("Select a PDF", "PDF (*.pdf)")
         if path:
+            try:
+                reader = open_pdf_reader(path)
+                total = len(reader.pages)
+            except Exception as e:
+                QMessageBox.critical(self, "Error", f"Could not open PDF:\n{e}")
+                return
             self._file_input.setText(path)
-            reader = PdfReader(path)
-            self._total_pages = len(reader.pages)
+            self._total_pages = total
             self._pages_label.setText(f"{self._total_pages} pages")
 
     def _split(self):
@@ -303,7 +308,7 @@ class _SplitPanel(BaseFeature):
                 return
             base = os.path.splitext(os.path.basename(src))[0]
             def _run():
-                reader = PdfReader(src)
+                reader = open_pdf_reader(src)
                 for i, page in enumerate(reader.pages, 1):
                     w = PdfWriter()
                     w.add_page(page)
@@ -325,7 +330,7 @@ class _SplitPanel(BaseFeature):
                 return
             base = os.path.splitext(os.path.basename(src))[0]
             def _run():
-                reader = PdfReader(src)
+                reader = open_pdf_reader(src)
                 for pages in groups:
                     w = PdfWriter()
                     for p in pages:
@@ -391,11 +396,11 @@ class _DeletePanel(BaseFeature):
             QMessageBox.warning(self, "Warning", "Please specify pages to delete.")
             return
         try:
-            reader = PdfReader(src)
+            reader = open_pdf_reader(src)
             total = len(reader.pages)
             pages = parse_page_range(raw, total, zero_based=False)
             reader.close()
-        except ValueError as e:
+        except Exception as e:
             QMessageBox.critical(self, "Error", str(e))
             return
         out = self.save_dialog("Save As", "Modified_PDF.pdf", "PDF (*.pdf)")
@@ -403,7 +408,7 @@ class _DeletePanel(BaseFeature):
             return
 
         def do_work():
-            reader = PdfReader(src)
+            reader = open_pdf_reader(src)
             to_remove = {p - 1 for p in pages}
             to_keep = [i for i in range(len(reader.pages)) if i not in to_remove]
             if not to_keep:
@@ -482,38 +487,28 @@ class _CompressPanel(BaseFeature):
         dest = self.save_dialog("Save Compressed PDF", default, "PDF (*.pdf)")
         if not dest:
             return
+        if same_file(src, dest):
+            QMessageBox.warning(self, "Warning",
+                "Please save the compressed PDF under a different name than the original.")
+            return
         orig_mb = os.path.getsize(src) / 1048576
 
         def _run():
             doc = fitz.open(src)
-            opts = dict(garbage=garbage, deflate=deflate, clean=clean)
             try:
-                doc.save(dest, **opts, deflate_images=deflate_images, deflate_fonts=deflate_fonts)
-            except TypeError:
-                doc.save(dest, **opts)
-            doc.close()
+                if doc.needs_pass:
+                    raise ValueError("This PDF is password-protected. Remove the password first.")
+                doc.save(dest, garbage=garbage, deflate=deflate, clean=clean,
+                         deflate_images=deflate_images, deflate_fonts=deflate_fonts)
+            finally:
+                doc.close()
 
-        worker = ConversionWorker(_run)
-        dialog = ProcessingDialog(self)
-        _fired = [False]
+        def _msg():
+            new_mb = os.path.getsize(dest) / 1048576
+            pct = max(0.0, (orig_mb - new_mb) / orig_mb * 100) if orig_mb else 0
+            return f"Compressed!\n\n{orig_mb:.2f} MB  →  {new_mb:.2f} MB  ({pct:.0f}% saved)"
 
-        def _done(success, msg):
-            if _fired[0]:
-                return
-            _fired[0] = True
-            dialog.accept()
-            if success:
-                new_mb = os.path.getsize(dest) / 1048576
-                pct = max(0.0, (orig_mb - new_mb) / orig_mb * 100) if orig_mb else 0
-                QMessageBox.information(self, "Done",
-                    f"Compressed!\n\n{orig_mb:.2f} MB  →  {new_mb:.2f} MB  ({pct:.0f}% saved)")
-            else:
-                QMessageBox.critical(self, "Error", msg)
-
-        worker.finished.connect(lambda: _done(True, ""))
-        worker.error.connect(lambda m: _done(False, m))
-        worker.start()
-        dialog.exec()
+        self.run_with_dialog(_run, _msg)
 
 
 

@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
 )
 
 from .base_feature import BaseFeature, AppCard, wrap_with_back_button
+from .utils import unique_path, same_file
 
 _ACCENT   = "#00f6ff"
 _BG_CARD  = "#2a2a2c"
@@ -20,6 +21,40 @@ _COLOR_ENHANCE = "#7C3AED"
 _COLOR_EXPORT  = "#B45309"
 
 _IMG_FILTER = "Images (*.jpg *.jpeg *.png *.webp *.bmp *.tiff *.tif)"
+
+
+def _load_image(path: str):
+    """Open an image upright (applies EXIF rotation) as RGB or RGBA."""
+    from PIL import Image, ImageOps
+    with Image.open(path) as im:
+        im = ImageOps.exif_transpose(im)
+        has_alpha = im.mode in ("RGBA", "LA", "PA") or (
+            im.mode == "P" and "transparency" in im.info)
+        return im.convert("RGBA" if has_alpha else "RGB")
+
+
+def _flatten(img, background=(255, 255, 255)):
+    """Put a transparent image on a white background (for JPEG/BMP)."""
+    from PIL import Image
+    if img.mode != "RGBA":
+        return img.convert("RGB")
+    bg = Image.new("RGB", img.size, background)
+    bg.paste(img, mask=img.getchannel("A"))
+    return bg
+
+
+def _enhance(img, b, c, sh, co):
+    """Apply enhancements to the colour channels only, keeping alpha intact."""
+    from PIL import ImageEnhance
+    alpha = img.getchannel("A") if img.mode == "RGBA" else None
+    rgb = img.convert("RGB")
+    rgb = ImageEnhance.Brightness(rgb).enhance(b)
+    rgb = ImageEnhance.Contrast(rgb).enhance(c)
+    rgb = ImageEnhance.Sharpness(rgb).enhance(sh)
+    rgb = ImageEnhance.Color(rgb).enhance(co)
+    if alpha is not None:
+        rgb.putalpha(alpha)
+    return rgb
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -176,10 +211,14 @@ class _EnhancePanel(BaseFeature):
         path = self.open_file_dialog("Select an Image", _IMG_FILTER)
         if not path:
             return
+        try:
+            img = _flatten(_load_image(path), (17, 17, 19))
+        except Exception as e:
+            QMessageBox.critical(self, "Error", f"Could not open image:\n{e}")
+            return
         self._src_path = path
         self._inp.setText(path)
         # Build thumbnail for fast live preview (max 900px on longest side)
-        img = Image.open(path).convert("RGB")
         img.thumbnail((900, 900), Image.Resampling.LANCZOS)
         self._source_img = img
         self._update_preview()
@@ -187,12 +226,9 @@ class _EnhancePanel(BaseFeature):
     def _update_preview(self):
         if self._source_img is None:
             return
-        from PIL import Image, ImageEnhance
-        img = self._source_img.copy()
-        img = ImageEnhance.Brightness(img).enhance(self._s_brightness.value() / 100)
-        img = ImageEnhance.Contrast(img).enhance(self._s_contrast.value()     / 100)
-        img = ImageEnhance.Sharpness(img).enhance(self._s_sharpness.value()   / 100)
-        img = ImageEnhance.Color(img).enhance(self._s_color.value()           / 100)
+        img = _enhance(self._source_img,
+                       self._s_brightness.value() / 100, self._s_contrast.value() / 100,
+                       self._s_sharpness.value() / 100, self._s_color.value() / 100)
         # Convert PIL → QPixmap
         data = img.tobytes("raw", "RGB")
         qimg = QImage(data, img.width, img.height, img.width * 3,
@@ -210,8 +246,6 @@ class _EnhancePanel(BaseFeature):
         self._update_preview()
 
     def _run(self):
-        from PIL import Image, ImageEnhance
-
         if not self._src_path:
             QMessageBox.warning(self, "Warning", "Please select an image.")
             return
@@ -228,17 +262,14 @@ class _EnhancePanel(BaseFeature):
             return
 
         src = self._src_path
+        out_ext = os.path.splitext(out)[1].lstrip(".").lower() or ext.lstrip(".").lower()
 
         def do_work():
-            img = Image.open(src).convert("RGB")
-            img = ImageEnhance.Brightness(img).enhance(b)
-            img = ImageEnhance.Contrast(img).enhance(c)
-            img = ImageEnhance.Sharpness(img).enhance(sh)
-            img = ImageEnhance.Color(img).enhance(co)
-            save_fmt = {"jpg": "JPEG", "jpeg": "JPEG", "png": "PNG",
-                        "webp": "WEBP", "bmp": "BMP"}.get(
-                ext.lstrip(".").lower(), "PNG"
-            )
+            img = _enhance(_load_image(src), b, c, sh, co)
+            save_fmt = {"jpg": "JPEG", "jpeg": "JPEG", "png": "PNG", "webp": "WEBP",
+                        "bmp": "BMP", "tif": "TIFF", "tiff": "TIFF"}.get(out_ext, "PNG")
+            if save_fmt in ("JPEG", "BMP"):
+                img = _flatten(img)
             kw = {"quality": 95, "optimize": True} if save_fmt == "JPEG" else {}
             img.save(out, save_fmt, **kw)
 
@@ -340,8 +371,6 @@ class _ExportPanel(BaseFeature):
         self._count_lbl.setText("No files selected")
 
     def _run(self):
-        from PIL import Image
-
         if not self._files:
             QMessageBox.warning(self, "Warning", "Please add at least one image.")
             return
@@ -357,12 +386,24 @@ class _ExportPanel(BaseFeature):
         files = list(self._files)
 
         def do_work():
+            failed = []
             for path in files:
-                img = Image.open(path).convert("RGB")
-                stem = os.path.splitext(os.path.basename(path))[0]
-                dest = os.path.join(out_dir, stem + ext)
-                kw = {"quality": quality, "optimize": True} if fmt in ("JPEG", "WebP") else {}
-                img.save(dest, pil_fmt[fmt], **kw)
+                try:
+                    img = _load_image(path)
+                    if fmt in ("JPEG", "BMP"):
+                        img = _flatten(img)
+                    stem = os.path.splitext(os.path.basename(path))[0]
+                    dest = os.path.join(out_dir, stem + ext)
+                    # Never overwrite the source or a previously exported file.
+                    if os.path.exists(dest) or same_file(path, dest):
+                        dest = unique_path(dest)
+                    kw = {"quality": quality, "optimize": True} if fmt in ("JPEG", "WebP") else {}
+                    img.save(dest, pil_fmt[fmt], **kw)
+                except Exception as e:
+                    failed.append(f"{os.path.basename(path)}: {e}")
+            if failed:
+                raise RuntimeError(
+                    f"{len(failed)} of {len(files)} image(s) failed:\n" + "\n".join(failed[:10]))
 
         self.run_with_dialog(do_work,
             f"Exported {len(files)} image{'s' if len(files) != 1 else ''} to:\n{out_dir}")
